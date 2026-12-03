@@ -44,20 +44,69 @@ const FLOW_PREFIX: &str = "leo_login_";
 /// flow 有效期：5 分钟。够填完手机号和验证码。
 const FLOW_TTL_MS: i64 = 300_000;
 
-/// 登录方式列表。
+/// 登录方式列表（`auth.methods` 的返回）。
+///
+/// ══════════════════════════════════════════════════════════════
+/// 这里有两套完全不同的枚举，别搞混
+/// ══════════════════════════════════════════════════════════════
+///
+/// 1. 握手里的 `ProviderInfo.login_methods`
+///    类型是 protocol crate 的 `LoginMethod`：
+///      #[serde(tag = "kind", rename_all = "snake_case")]
+///      Token / Browser / Sms / Desktop / Guest
+///    合法 kind：token / browser / sms / desktop / guest
+///
+/// 2. 本函数返回的 `auth.methods`
+///    类型是宿主 api/session.rs 里的 `LoginMethodMetadata`：
+///      #[serde(rename_all = "lowercase")]
+///      enum LoginMethodType { Oauth, Api, Sms, Desktop }
+///    合法 type：oauth / api / sms / desktop
+///
+/// 两套名字不一样。上一版把这里也写成 token，宿主报
+/// 「插件返回的登录方式元数据无法解析」—— 因为 token 不在第二套里。
+///
+/// ── 另一个坑：prompt 的 type ──
+///
+/// `LoginPromptMetadata.kind` 是 `LoginPromptType`：
+///   #[serde(rename_all = "lowercase")]
+///   enum LoginPromptType { Text, Select }
+/// 只有 text / select 两个值。写 password 会直接反序列化失败。
+/// 密码框靠 `secret: true` 表达，不靠 type。
+///
+/// ── 短信方式的硬约束（session.rs:322）──
+///
+/// type=sms 时，下面这些必须全为假/空，否则报
+/// 「短信登录不能声明浏览器、回调或额外动态表单」：
+///   localOnly / manualCallback / embeddedOnly / desktopOnly /
+///   dynamicPrompts / prompts 非空 / browserMode != "none"
+/// 并且必须带 sms 声明，且 wasm.json 要声明 login.sms.v1 能力。
 pub fn methods() -> Value {
     json!([
         {
             "methodIndex": 0,
-            "type": "token",
+            "type": "api",
             "label": "账号密码登录",
-            "instructions": "填小猿口算的手机号和密码，需要验证码时按提示完成",
+            "instructions": "填小猿口算的手机号和密码；上游要求验证码时会再弹一次表单",
             "prompts": [
-                { "key": "phone", "label": "手机号", "type": "text", "secret": false, "optional": false },
-                { "key": "password", "label": "密码", "type": "password", "secret": true, "optional": false }
+                {
+                    "key": "phone",
+                    "label": "手机号",
+                    "type": "text",
+                    "placeholder": "11 位手机号",
+                    "secret": false,
+                    "optional": false
+                },
+                {
+                    "key": "password",
+                    "label": "密码",
+                    "type": "text",
+                    "placeholder": "登录密码",
+                    "secret": true,
+                    "optional": false
+                }
             ],
             "browserMode": "none",
-            "manualCallback": false,
+            "manualCallback": false
         },
         sms::method(
             1,
@@ -66,7 +115,7 @@ pub fn methods() -> Value {
                 phone_label: "手机号".into(),
                 phone_placeholder: "11 位手机号".into(),
                 country_codes: vec![sms::CountryCode {
-                    value: "+86".into(),
+                    value: "86".into(),
                     label: "中国大陆 +86".into(),
                 }],
                 phone_min_length: 11,
@@ -79,15 +128,21 @@ pub fn methods() -> Value {
         ),
         {
             "methodIndex": 2,
-            "type": "token",
+            "type": "api",
             "label": "Cookie 登录",
-            "instructions": "从浏览器 DevTools 复制 Cookie 整行粘贴进来，或单独粘 session 值",
+            "instructions": "从浏览器 DevTools 复制 Cookie 整行粘贴进来，或只粘 session 的值",
             "prompts": [
-                { "key": "cookie", "label": "Cookie", "type": "text", "secret": true, "optional": false,
-                  "hint": "形如 session=xxx; ks_device=yyy。也可以只粘 session 的值" }
+                {
+                    "key": "cookie",
+                    "label": "Cookie",
+                    "type": "text",
+                    "placeholder": "session=xxx; ks_device=yyy",
+                    "secret": true,
+                    "optional": false
+                }
             ],
             "browserMode": "none",
-            "manualCallback": false,
+            "manualCallback": false
         }
     ])
 }

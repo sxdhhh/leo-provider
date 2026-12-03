@@ -51,6 +51,20 @@ pub const PROVIDER_ID: &str = "leo";
 sdk::export_provider!(handle);
 
 /// 元数据。宿主在 init 时读这份声明。
+/// 测试钩子：把 `metadata()` 暴露给 tests/contract.rs。
+///
+/// 只在 `cargo test` 时编译（`#[cfg(test)]`），wasm 产物里不会有它。
+/// 这样做是为了让契约测试拿到**真实**的握手载荷，而不是在测试里
+/// 再复制一份 JSON —— 复制的那份永远不会和实际发出去的一致。
+#[cfg(test)]
+pub(crate) fn metadata_payload_for_test() -> Value {
+    metadata()
+}
+
+/// 宿主契约测试。见文件头的说明。
+#[cfg(test)]
+mod contract_tests;
+
 fn metadata() -> Value {
     use sdk::error_rules::{attach, class};
 
@@ -116,7 +130,14 @@ fn metadata() -> Value {
             "long_lived": false
         },
         "default_models": models::defaults(),
-        "settings": settings::schema(),
+        /*
+         * 字段名必须是 settings_schema。
+         *
+         * 宿主 provider_settings/schema.rs 的 parse() 读的是 provider["settings_schema"]，
+         * 不是 provider["settings"]。写成 settings 会被当成「没申报设置」，
+         * 设置页里整个提供商卡片都不会出现。
+         */
+        "settings_schema": settings::schema(),
         // 图标目录（相对包根）。宿主按 logo.png → icon.png → 任意图 的顺序挑，
         // 上限 2 MiB，支持 png/webp/jpg/jpeg/svg。
         "icons": "icons",

@@ -13,8 +13,8 @@ import urllib.request
 
 TOK = os.environ.get("GH_TOK", "")
 repo = "sxdhhh/leo-provider"
-tag = "v0.1.1"
-zip_path = "dist/leo-provider-0.1.1-wasm32-unknown-unknown.zip"
+tag = "v0.1.2"
+zip_path = "dist/leo-provider-0.1.2-wasm32-unknown-unknown.zip"
 sha_path = zip_path + ".sha256"
 
 if not TOK:
@@ -25,7 +25,7 @@ if not os.path.exists(zip_path):
 sha = open(sha_path).read().strip()
 size = os.path.getsize(zip_path)
 
-body = f"""## 小猿口算 Leo AI 提供商插件 v0.1.1
+body = f"""## 小猿口算 Leo AI 提供商插件 v0.1.2
 
 把 leo-ai-proxy 的小猿口算 `leo-ai-chat` 反代逻辑做成 Agent2API 原生 WASM 插件。
 

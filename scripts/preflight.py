@@ -22,7 +22,7 @@ import json
 import sys
 import zipfile
 
-ZIP = sys.argv[1] if len(sys.argv) > 1 else "dist/leo-provider-0.1.1-wasm32-unknown-unknown.zip"
+ZIP = sys.argv[1] if len(sys.argv) > 1 else "dist/leo-provider-0.1.2-wasm32-unknown-unknown.zip"
 TARGET = "wasm32-unknown-unknown"
 HOST_PROTOCOL = 1
 RESERVED = {
@@ -172,6 +172,69 @@ if icons_dir:
               "图标是合法图片格式")
 else:
     print("        （pack.json 未声明 icons，界面回落字母）")
+
+print()
+print("能力声明（wasm/manifest.rs 依赖表）")
+WASM_MANIFEST = json.loads(zf.read("wasm.json")) if "wasm.json" in names else {}
+REQ = set(WASM_MANIFEST.get("requires") or [])
+CAP_DEPS = {
+    "http.timeout.v1": ["http.v1"],
+    "settings.schema.v1": ["settings.v1"],
+    "login.interaction.v1": ["login.forms.v1", "state.v1"],
+    "login.sms.v1": ["login.forms.v1", "http.v1"],
+    "login.sms.alicom4.v1": ["login.sms.v1", "login.captcha.alicom4.v1"],
+    "accounts.identity.v1": ["accounts.cas.v1"],
+}
+missing = []
+for cap, deps in CAP_DEPS.items():
+    if cap in REQ:
+        for d in deps:
+            if d not in REQ:
+                missing.append(f"{cap} 需要 {d}")
+check(not missing, "能力依赖完整")
+for m in missing:
+    print(f"        缺: {m}")
+
+# 声明了 settings.schema.v1 就必须真的给 settings_schema
+has_settings_cap = "settings.schema.v1" in REQ
+prov = (pack.get("providers") or [{}])[0]
+if has_settings_cap:
+    # settings_schema 是 wasm 运行时在 init 里返回的，不在 pack.json 里。
+    # 所以只能查源码：lib.rs 里必须真的写了这个键名。
+    import pathlib
+    lib = pathlib.Path("src/lib.rs")
+    src = lib.read_text(encoding="utf-8") if lib.exists() else ""
+    check('"settings_schema"' in src,
+          "lib.rs 握手载荷里有 settings_schema")
+    check('"settings":' not in src,
+          "lib.rs 没用错误的 settings 键名")
+
+# 设置字段类型的校验需要运行时 schema，这里从 lib.rs 读不到，
+# 交给 cargo test 的 contract_tests::settings_schema_is_valid 兜底。
+schema = None
+if schema:
+    ALLOWED_TYPES = {"string", "number", "boolean", "select", "upstream_version"}
+    ALLOWED_KEYS = {"key", "label", "description", "type", "default", "trim",
+                    "empty_is_default", "min_length", "max_length", "pattern",
+                    "minimum", "maximum", "options", "source_id"}
+    ALLOWED_SCHEMA_KEYS = {"version", "title", "description", "storage_provider",
+                           "runtime_overrides", "fields"}
+    bad_schema = set(schema.keys()) - ALLOWED_SCHEMA_KEYS
+    check(not bad_schema, f"settings_schema 无多余字段（deny_unknown_fields）")
+    if bad_schema:
+        print(f"        多余: {sorted(bad_schema)}")
+    for f in schema.get("fields") or []:
+        k = f.get("key", "?")
+        t = f.get("type")
+        check(t in ALLOWED_TYPES, f"字段 {k} 的 type={t} 合法")
+        extra = set(f.keys()) - ALLOWED_KEYS
+        check(not extra, f"字段 {k} 无多余键")
+        if extra:
+            print(f"        多余: {sorted(extra)}")
+        nk = k.lower().replace("_", "").replace("-", "").replace(".", "")
+        banned = [w for w in ("token","secret","password","cookie",
+                              "authorization","apikey","credential") if w in nk]
+        check(not banned, f"字段 {k} 不含凭据词")
 
 print()
 if fail == 0:

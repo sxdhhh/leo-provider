@@ -93,80 +93,131 @@ pub fn headers(settings: &Value, cookie: &str) -> Value {
     })
 }
 
-/// 给面板用的设置项声明。
+/// 给面板用的设置项声明（`ProviderInfo.settings_schema`）。
 ///
-/// 宿主会按这个 schema 自动渲染表单，不用写前端。
+/// ══════════════════════════════════════════════════════════════
+/// 宿主对这份 schema 的硬约束（provider_settings/schema.rs）
+/// ══════════════════════════════════════════════════════════════
+///
+/// 1. 字段名是 `settings_schema`，不是 `settings`。
+///    写错名字宿主直接当没申报，设置页不显示。
+///
+/// 2. 宿主结构体是 `#[serde(deny_unknown_fields)]`。
+///    多一个字段就整份 schema 解析失败，报「插件设置声明格式无效」。
+///    所以这里只能出现：
+///      Schema: version / title / description / storage_provider /
+///              runtime_overrides / fields
+///      Field : key / label / description / type / default / trim /
+///              empty_is_default / min_length / max_length / pattern /
+///              minimum / maximum / options / source_id
+///    没有 `hint`、没有 `optional` —— 说明文字走 `description`。
+///
+/// 3. `type` 只有五个合法值：
+///      string / number / boolean / select / upstream_version
+///    写 text / textarea / switch 都会报「插件设置字段、选项或限制无效」。
+///
+/// 4. 类型专属字段不能乱用：
+///      trim / empty_is_default / min_length / max_length / pattern
+///        只能给 string
+///      minimum / maximum 只能给 number
+///      options 只能给 select（且不能为空）
+///      source_id 只能给 upstream_version
+///
+/// 5. key 的命名规则（setting_key）：
+///      - 只允许 ASCII 字母数字与 - _
+///      - 不能以 host. 开头
+///      - 不能含 token / secret / password / cookie / authorization /
+///        apikey / credential 这些词（凭据走账号入口，不进设置）
+///
+/// 6. 声明了 settings.schema.v1 能力就必须真的给 schema，
+///    否则报「Wasm 插件声明了设置能力，但没有提供设置说明」。
+///
+/// 7. 默认值必须能通过自己的 normalize 校验，否则报
+///    「插件设置默认值不是规范值」。
 pub fn schema() -> Value {
     json!({
+        "version": 1,
         "title": "小猿口算 Leo AI",
+        "description": "内置提示词、思考档位与上游参数。改动保存后对新请求生效。",
         "fields": [
-            {
-                "key": KEY_BASE,
-                "label": "上游地址",
-                "kind": "text",
-                "default": endpoints::DEFAULT_BASE,
-                "hint": "填自建反代的地址（如 https://leosxd.kdns.fr），留默认则直连官方"
-            },
             {
                 "key": KEY_PROMPT_LEVEL,
                 "label": "内置提示词",
-                "kind": "select",
+                "description": "off 原样发给上游；minimal 只要求直答；full 通用助手人格 + 写作规范。",
+                "type": "select",
                 "default": "full",
                 "options": [
                     { "value": "off", "label": "关闭（原样发给上游）" },
                     { "value": "minimal", "label": "轻量（只要直答，不改内容尺度）" },
                     { "value": "full", "label": "完整（通用助手人格 + 写作规范）" }
-                ],
-                "hint": "关闭后上游会按它自己的学习助手规则回答"
+                ]
             },
             {
                 "key": KEY_PROMPT_CUSTOM,
                 "label": "自定义提示词",
-                "kind": "textarea",
+                "description": "非空时覆盖上面的档位，两者不叠加。留空则用档位。",
+                "type": "string",
                 "default": "",
-                "optional": true,
-                "hint": "填了就用它覆盖上面的内置档位，两者不叠加"
+                "trim": true,
+                "empty_is_default": true,
+                "max_length": 8192
             },
             {
                 "key": KEY_THINK_LEVEL,
                 "label": "思考档位",
-                "kind": "select",
+                "description": "客户端传 reasoning_effort 时以客户端为准。",
+                "type": "select",
                 "default": "medium",
                 "options": [
                     { "value": "off", "label": "关闭" },
                     { "value": "low", "label": "低（约 77 字）" },
                     { "value": "medium", "label": "中（约 200 字）" },
                     { "value": "high", "label": "高（约 550 字）" }
-                ],
-                "hint": "客户端传 reasoning_effort 时以客户端为准"
+                ]
             },
             {
                 "key": KEY_CHAT_SOURCE,
                 "label": "chatSource 模板",
-                "kind": "number",
+                "description": "服务端模板选择器。0 为默认；2 会切到带工具判断的模板。",
+                "type": "number",
                 "default": 0,
-                "hint": "服务端模板选择器。0 为默认；2 会切到带工具判断的模板"
+                "minimum": 0,
+                "maximum": 9
             },
             {
                 "key": KEY_DESENSITIZE,
                 "label": "剥离品牌字样",
-                "kind": "switch",
-                "default": true,
-                "hint": "把输出里的「小猿」替换成「AI 助手」"
+                "description": "把输出里的「小猿」替换成「AI 助手」。",
+                "type": "boolean",
+                "default": true
             },
             {
                 "key": KEY_TIMEOUT,
                 "label": "超时（毫秒）",
-                "kind": "number",
+                "description": "单次请求上限，长回答建议不低于 60000。",
+                "type": "number",
                 "default": 120000,
-                "hint": "单次请求上限，长回答建议不低于 60000"
+                "minimum": 5000,
+                "maximum": 600000
+            },
+            {
+                "key": KEY_BASE,
+                "label": "上游地址",
+                "description": "填自建反代的地址（如 https://leosxd.kdns.fr）；留空则直连官方。",
+                "type": "string",
+                "default": "",
+                "trim": true,
+                "empty_is_default": true,
+                "max_length": 512
             },
             {
                 "key": KEY_VERSION,
                 "label": "上游版本号",
-                "kind": "text",
+                "description": "服务端会校验，上游升级后需要同步改这里。",
+                "type": "string",
                 "default": endpoints::DEFAULT_VERSION,
-                "hint": "服务端会校验，上游升级后需要同步改这里"
+                "trim": true,
+                "max_length": 32
             }
         ]
     })
