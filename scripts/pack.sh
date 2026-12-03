@@ -140,8 +140,25 @@ cp "$BUILT" "$STAGE/$ENTRY"
 [ -f README.md ] && cp README.md "$STAGE/"
 [ -f LICENSE ] && cp LICENSE "$STAGE/"
 
-# 用 -j 去掉目录层级，确保所有条目都在包根
-( cd "$STAGE" && zip -q -j "../${OUT_NAME}.zip" * )
+# 图标目录：pack.json 的 icons 字段指向它，必须保留目录结构
+ICONS=$(python3 -c "import json;print(json.load(open('pack.json')).get('icons') or '')")
+if [ -n "$ICONS" ] && [ -d "$ICONS" ]; then
+  cp -r "$ICONS" "$STAGE/"
+  echo "已打包图标目录: $ICONS/"
+fi
+
+# ── 逐个加入包根文件 ──
+# 不用通配符：LICENSE 没有扩展名，*.md 匹配不到它，会导致漏包。
+for f in pack.json wasm.json "$ENTRY" README.md LICENSE; do
+  if [ -f "$STAGE/$f" ]; then
+    ( cd "$STAGE" && zip -q -j "../${OUT_NAME}.zip" "$f" )
+  fi
+done
+
+# 图标目录：保留 icons/ 前缀（pack.json 的 icons 指向它）
+if [ -n "$ICONS" ] && [ -d "$STAGE/$ICONS" ]; then
+  ( cd "$STAGE" && zip -q -r "../${OUT_NAME}.zip" "$ICONS" )
+fi
 rm -rf "$STAGE"
 
 cd dist

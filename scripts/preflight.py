@@ -22,7 +22,7 @@ import json
 import sys
 import zipfile
 
-ZIP = sys.argv[1] if len(sys.argv) > 1 else "dist/leo-provider-0.1.0-wasm32-unknown-unknown.zip"
+ZIP = sys.argv[1] if len(sys.argv) > 1 else "dist/leo-provider-0.1.1-wasm32-unknown-unknown.zip"
 TARGET = "wasm32-unknown-unknown"
 HOST_PROTOCOL = 1
 RESERVED = {
@@ -59,9 +59,15 @@ for n in names:
     print(f"    {n}")
 print()
 
-# ── 结构：必须全在根，不能有目录 ──
-dirs = [n for n in names if n.endswith("/")]
-check(not dirs, "没有目录条目（文件必须平铺在包根）")
+# ── 结构：核心文件必须在包根 ──
+# 注意：图标目录（icons/）是合法的，pack.json 的 icons 字段就指向它。
+# 只有「核心清单与二进制」必须平铺在根，不能套 leo-provider-0.1.0/ 这种外壳目录。
+ICON_DIR = (json.loads(zf.read("pack.json")).get("icons") or "") if "pack.json" in names else ""
+allowed_dirs = set()
+if ICON_DIR:
+    allowed_dirs.add(ICON_DIR.rstrip("/") + "/")
+dirs = [n for n in names if n.endswith("/") and n not in allowed_dirs]
+check(not dirs, "除了图标目录，没有额外目录条目")
 if dirs:
     print(f"        多余目录: {dirs}")
 
@@ -133,6 +139,39 @@ if TARGET in entry_map and entry_map[TARGET] in names:
           f"wasm ≤ 16 MiB（实际 {len(wasm_bytes)} 字节）")
     for sym in (b"a2a_abi_version", b"a2a_alloc", b"a2a_call"):
         check(sym in wasm_bytes, f"导出符号 {sym.decode()}")
+
+print()
+print("图标（pack_view::pack_icon_with_path）")
+icons_dir = pack.get("icons")
+if icons_dir:
+    check(not icons_dir.startswith(("/", "\\")), f"icons 不是绝对路径（{icons_dir}）")
+    check(":" not in icons_dir, "icons 不含冒号")
+    check(not any(p == ".." for p in icons_dir.replace("\\", "/").split("/")), "icons 不含 ..")
+    # 宿主按 logo.* → icon.* → 任意图 的顺序找
+    exts = ["png", "webp", "jpg", "jpeg", "svg"]
+    found = None
+    for stem in ("logo", "icon"):
+        for e in exts:
+            cand = f"{icons_dir}/{stem}.{e}"
+            if cand in names:
+                found = cand
+                break
+        if found:
+            break
+    if not found:
+        anyimg = [n for n in names
+                  if n.startswith(icons_dir + "/")
+                  and n.rsplit(".", 1)[-1].lower() in exts]
+        found = sorted(anyimg)[0] if anyimg else None
+    check(found is not None, f"图标目录里有可用图（{found or '无'}）")
+    if found:
+        raw = zf.read(found)
+        check(len(raw) <= 2 * 1024 * 1024, f"图标不超过 2 MiB（实际 {len(raw)} 字节）")
+        check(raw[:8] == b"\x89PNG\r\n\x1a\n" or raw[:6] in (b"GIF87a", b"GIF89a")
+              or raw[:4] == b"RIFF" or raw.lstrip()[:5] == b"<?xml" or raw.lstrip()[:4] == b"<svg",
+              "图标是合法图片格式")
+else:
+    print("        （pack.json 未声明 icons，界面回落字母）")
 
 print()
 if fail == 0:

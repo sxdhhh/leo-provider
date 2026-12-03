@@ -76,10 +76,38 @@ fn metadata() -> Value {
             "anonymous_default_session": false,
             "env_credentials": false
         },
+        /*
+         * login_methods 是 LoginMethod 枚举，#[serde(tag = "kind", rename_all = "snake_case")]。
+         *
+         * 合法变体只有五个（protocol v3.4.0 crates/provider-protocol/src/account.rs）：
+         *   token    { label, placeholder, extra_fields? }
+         *   browser  { button, hint? }
+         *   sms      { hint? }
+         *   desktop  { button, hint? }
+         *   guest
+         *
+         * ── 之前为什么握手失败 ──
+         *
+         * 原来写的是 { "kind": "api", "label": "..." }。
+         * 枚举里没有 api 这个变体，宿主 serde_json::from_value::<Vec<ProviderInfo>>
+         * 直接报错，界面就显示「Wasm 握手返回无效提供商信息」。
+         *
+         * 现在改成合法变体：
+         *   账号密码 / Cookie 用 token（都是粘贴型输入，宿主渲染成输入框）
+         *   短信验证码用 sms
+         */
         "login_methods": [
-            { "kind": "api", "label": "账号密码登录" },
-            { "kind": "sms", "label": "短信验证码登录" },
-            { "kind": "api", "label": "Cookie 登录" }
+            {
+                "kind": "token",
+                "label": "账号密码登录",
+                "placeholder": "手机号 + 密码"
+            },
+            { "kind": "sms", "hint": "手机号验证码登录" },
+            {
+                "kind": "token",
+                "label": "Cookie 登录",
+                "placeholder": "粘贴 session=... 整行或单个值"
+            }
         ],
         "account_features": {
             "usage": false,
@@ -89,6 +117,9 @@ fn metadata() -> Value {
         },
         "default_models": models::defaults(),
         "settings": settings::schema(),
+        // 图标目录（相对包根）。宿主按 logo.png → icon.png → 任意图 的顺序挑，
+        // 上限 2 MiB，支持 png/webp/jpg/jpeg/svg。
+        "icons": "icons",
     });
 
     // 错误分类规则：决定网关该换账号还是该放弃

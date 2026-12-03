@@ -49,7 +49,7 @@ pub fn methods() -> Value {
     json!([
         {
             "methodIndex": 0,
-            "type": "api",
+            "type": "token",
             "label": "账号密码登录",
             "instructions": "填小猿口算的手机号和密码，需要验证码时按提示完成",
             "prompts": [
@@ -79,7 +79,7 @@ pub fn methods() -> Value {
         ),
         {
             "methodIndex": 2,
-            "type": "api",
+            "type": "token",
             "label": "Cookie 登录",
             "instructions": "从浏览器 DevTools 复制 Cookie 整行粘贴进来，或单独粘 session 值",
             "prompts": [
