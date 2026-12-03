@@ -97,12 +97,37 @@ req = urllib.request.Request(
 try:
     with urllib.request.urlopen(req, timeout=60) as resp:
         release = json.loads(resp.read().decode())
+    print(f"Release 已创建: {release['tag_name']} (id={release['id']})")
 except urllib.error.HTTPError as e:
-    sys.exit(f"创建 Release 失败 {e.code}: {e.read().decode()[:300]}")
+    detail = e.read().decode()
+    if e.code == 422 and "already_exists" in detail:
+        # Release 已存在：复用，走更新路径
+        get_req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+            headers={"Authorization": f"token {TOK}", "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(get_req, timeout=60) as resp:
+            release = json.loads(resp.read().decode())
+        print(f"Release 已存在，复用: {release['tag_name']} (id={release['id']})")
+        # 更新正文
+        patch_req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/releases/{release['id']}",
+            data=json.dumps({"body": body}).encode(),
+            headers={
+                "Authorization": f"token {TOK}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+            },
+            method="PATCH",
+        )
+        with urllib.request.urlopen(patch_req, timeout=60) as resp:
+            release = json.loads(resp.read().decode())
+        print("  正文已更新")
+    else:
+        sys.exit(f"创建 Release 失败 {e.code}: {detail[:300]}")
 
 release_id = release["id"]
 upload_url = release["upload_url"].split("{")[0]
-print(f"Release 已创建: {release['tag_name']} (id={release_id})")
 print(f"  draft={release['draft']} prerelease={release['prerelease']}")
 
 # 2. 上传资产

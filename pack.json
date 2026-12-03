@@ -5,6 +5,9 @@
   "license": "AGPL-3.0",
   "version": "0.1.0",
   "protocol": 1,
+  "entry": {
+    "wasm32-unknown-unknown": "leo.wasm"
+  },
   "providers": [
     {
       "id": "leo",

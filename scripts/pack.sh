@@ -1,15 +1,43 @@
 #!/usr/bin/env bash
 # 打包成 Agent2API 规范的 zip。
 #
-# 产物名格式（必须严格匹配，否则后台巡检不认）：
-#   {id}-{version}-wasm32-unknown-unknown.zip
+# ══════════════════════════════════════════════════════════════
+# 包内结构（严格按官方 wasm/build.mjs）
+# ══════════════════════════════════════════════════════════════
 #
-# 包内结构：
 #   pack.json
 #   wasm.json
-#   *.wasm
+#   leo.wasm
 #
-# 同时生成 .sha256 供 Release 附带。
+# **文件直接放在 zip 根，不套任何目录。**
+#
+# 官方 build.mjs 的代码是：
+#
+#   const bytes = zip([
+#     ['pack.json', ...],
+#     ['wasm.json', permissions],
+#     [entry, module],
+#     ...icons,
+#     ...licenses,
+#   ])
+#
+# 全部是相对包根的路径。网关会把 zip 解到 plugins/<id>/<version>/，
+# 然后直接读 pack.json —— 如果多套一层 leo-provider-0.1.0/，
+# 它读不到，安装就失败。
+#
+# ── entry 字段 ──
+#
+# pack.json 的 entry 是「wasm 文件名」，不是目录：
+#
+#   "entry": { "wasm32-unknown-unknown": "leo.wasm" }
+#
+# 所以 wasm 产物必须改名成 leo.wasm 才能对得上。
+#
+# ── 文件名格式 ──
+#
+#   {id}-{version}-wasm32-unknown-unknown.zip
+#
+# 后台巡检按这个模式匹配资产。
 
 set -euo pipefail
 
@@ -17,26 +45,33 @@ cd "$(dirname "$0")/.."
 
 ID=$(python3 -c "import json;print(json.load(open('pack.json'))['id'])")
 VERSION=$(python3 -c "import json;print(json.load(open('pack.json'))['version'])")
-WASM_NAME=$(python3 -c "
+ENTRY=$(python3 -c "
+import json
+m = json.load(open('pack.json'))
+print(m['entry']['wasm32-unknown-unknown'])
+")
+
+TARGET=wasm32-unknown-unknown
+CRATE=$(python3 -c "
 import re
 name = open('Cargo.toml').read()
 m = re.search(r'^name\s*=\s*\"([^\"]+)\"', name, re.M)
 print(m.group(1).replace('-', '_'))
 ")
 
-TARGET_DIR="target/wasm32-unknown-unknown/release"
-WASM="${TARGET_DIR}/${WASM_NAME}.wasm"
-OUT="${ID}-${VERSION}-wasm32-unknown-unknown"
+BUILT="target/${TARGET}/release/${CRATE}.wasm"
+OUT_NAME="${ID}-${VERSION}-${TARGET}"
+STAGE="dist/_stage"
 
 echo "=== 编译 ==="
-cargo build --release --target wasm32-unknown-unknown
+cargo build --release --target "$TARGET"
 
-if [ ! -f "$WASM" ]; then
-  echo "找不到产物: $WASM" >&2
+if [ ! -f "$BUILT" ]; then
+  echo "找不到产物: $BUILT" >&2
   exit 1
 fi
 
-SIZE=$(stat -c%s "$WASM")
+SIZE=$(stat -c%s "$BUILT")
 echo "wasm 大小: ${SIZE} 字节"
 
 # 规范上限：.wasm <= 16 MiB，ZIP <= 24 MiB
@@ -53,11 +88,23 @@ pack = json.load(open('pack.json'))
 wasm = json.load(open('wasm.json'))
 
 # pack.json 必填
-for key in ['id', 'name', 'version', 'protocol', 'providers']:
+for key in ['id', 'name', 'version', 'protocol', 'entry', 'providers']:
     if key not in pack:
         sys.exit(f'pack.json 缺少 {key}')
 if pack['protocol'] != 1:
     sys.exit('protocol 必须是 1')
+
+# entry 必须指向 wasm32 目标且是纯文件名
+entry = pack['entry'].get('wasm32-unknown-unknown')
+if not entry:
+    sys.exit('pack.json 的 entry 缺少 wasm32-unknown-unknown')
+for bad in ('..', ':', '\\'):
+    if bad in entry:
+        sys.exit(f'entry 路径非法: {entry}')
+if entry.startswith('/'):
+    sys.exit(f'entry 不能是绝对路径: {entry}')
+if '/' in entry:
+    sys.exit(f'entry 必须是包根下的文件名，不能带目录: {entry}')
 
 # wasm.json 必填
 for key in ['abi', 'requires', 'origins', 'memory_mib', 'concurrency']:
@@ -73,36 +120,42 @@ for origin in wasm['origins']:
     if not origin.startswith('https://'):
         sys.exit(f'origins 必须是精确 https 域名: {origin}')
 
-# verified 必须是布尔
 if not isinstance(wasm.get('verified'), bool):
     sys.exit('verified 必须是布尔值')
 
 print(f'清单校验通过：{len(pack["providers"])} 个 provider，'
-      f'{len(wasm["origins"])} 个 origin')
+      f'{len(wasm["origins"])} 个 origin，entry={entry}')
 PY
 
 echo "=== 打包 ==="
-rm -rf "dist/$OUT" "dist/${OUT}.zip" "dist/${OUT}.zip.sha256"
-mkdir -p "dist/$OUT"
+rm -rf "$STAGE" "dist/${OUT_NAME}.zip" "dist/${OUT_NAME}.zip.sha256"
+mkdir -p "$STAGE"
 
-cp pack.json "dist/$OUT/"
-cp wasm.json "dist/$OUT/"
-cp "$WASM" "dist/$OUT/"
+# 平铺到包根，不建子目录
+cp pack.json "$STAGE/"
+cp wasm.json "$STAGE/"
+cp "$BUILT" "$STAGE/$ENTRY"
 
-# 可选：带上 README 与许可证
-[ -f README.md ] && cp README.md "dist/$OUT/"
-[ -f LICENSE ] && cp LICENSE "dist/$OUT/"
+# 可选：带上 README 与许可证（同样放包根）
+[ -f README.md ] && cp README.md "$STAGE/"
+[ -f LICENSE ] && cp LICENSE "$STAGE/"
+
+# 用 -j 去掉目录层级，确保所有条目都在包根
+( cd "$STAGE" && zip -q -j "../${OUT_NAME}.zip" * )
+rm -rf "$STAGE"
 
 cd dist
-zip -q -r "${OUT}.zip" "$OUT"
-sha256sum "${OUT}.zip" | awk '{print $1}' > "${OUT}.zip.sha256"
+sha256sum "${OUT_NAME}.zip" | awk '{print $1}' > "${OUT_NAME}.zip.sha256"
 
-ZIP_SIZE=$(stat -c%s "${OUT}.zip")
+ZIP_SIZE=$(stat -c%s "${OUT_NAME}.zip")
 echo
 echo "=== 完成 ==="
-echo "  包    : dist/${OUT}.zip"
+echo "  包    : dist/${OUT_NAME}.zip"
 echo "  大小  : ${ZIP_SIZE} 字节"
-echo "  sha256: $(cat "${OUT}.zip.sha256")"
+echo "  sha256: $(cat "${OUT_NAME}.zip.sha256")"
+echo
+echo "=== 包内结构（必须全部在根目录）==="
+unzip -l "${OUT_NAME}.zip"
 echo
 echo "安装方式：Agent2API → 插件 → 更多操作 → 从文件安装"
 echo "发布方式：作为 Release 资产上传，文件名不要改"
