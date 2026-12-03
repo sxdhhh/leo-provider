@@ -22,7 +22,7 @@ import json
 import sys
 import zipfile
 
-ZIP = sys.argv[1] if len(sys.argv) > 1 else "dist/leo-provider-0.1.2-wasm32-unknown-unknown.zip"
+ZIP = sys.argv[1] if len(sys.argv) > 1 else "dist/leo-provider-0.1.3-wasm32-unknown-unknown.zip"
 TARGET = "wasm32-unknown-unknown"
 HOST_PROTOCOL = 1
 RESERVED = {
@@ -209,8 +209,13 @@ if has_settings_cap:
     check('"settings":' not in src,
           "lib.rs 没用错误的 settings 键名")
 
-# 设置字段类型的校验需要运行时 schema，这里从 lib.rs 读不到，
-# 交给 cargo test 的 contract_tests::settings_schema_is_valid 兜底。
+# 设置字段的完整校验（含默认值归一化）需要运行时 schema，
+# 这里只做源码级静态检查，深层校验交给
+# cargo test 的 contract_tests::settings_schema_is_valid 兜底。
+
+# 静态检查：default:"" 与 empty_is_default:true 不能同时出现。
+# 宿主 normalize("") 会返回 null，与 default "" 不等，
+# validate 报「插件设置默认值不是规范值」。
 schema = None
 if schema:
     ALLOWED_TYPES = {"string", "number", "boolean", "select", "upstream_version"}

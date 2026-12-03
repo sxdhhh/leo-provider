@@ -308,6 +308,71 @@ fn setting_key(key: &str) -> bool {
         .any(|w| normalized.contains(w))
 }
 
+/// 复刻宿主 `Field::normalize`。
+///
+/// ── 为什么这个必须复刻 ──
+///
+/// `Schema::validate` 最后一步是：
+///
+///     } else if field.normalize(&field.default)? != field.default {
+///         return Err("插件设置默认值不是规范值".into());
+///     }
+///
+/// 也就是说：**默认值必须经过自己的 normalize 后保持原样**。
+///
+/// 我第一版契约测试没复刻这条，结果 v0.1.2 装上去就报
+/// 「插件设置默认值不是规范值」—— 测试说通过，宿主说不行。
+///
+/// 踩到的具体组合是 `default: ""` + `empty_is_default: true`：
+///   normalize("") → 空串且 empty_is_default → 返回 Null
+///   而 default 是 ""
+///   Null != "" → 报错
+/// 正确的写法是二者只能取一个：要么 default 是 null，要么别开 empty_is_default。
+fn normalize(field: &SettingField, value: &Value) -> Result<Value, String> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    if value.to_string().len() > 16 * 1024 {
+        return Err("设置值超过大小限制".into());
+    }
+    match field.kind.as_str() {
+        "string" => {
+            let raw = value.as_str().ok_or("设置值必须是文本")?;
+            let text = if field.trim { raw.trim() } else { raw };
+            if text.is_empty() && field.empty_is_default {
+                return Ok(Value::Null);
+            }
+            let length = text.chars().count();
+            if text.contains(' ')
+                || length < field.min_length.unwrap_or(0)
+                || length > field.max_length.unwrap_or(8192)
+            {
+                return Err("文本长度不符合插件声明的范围".into());
+            }
+            // pattern 需要 regex crate，这里不做完整复刻；
+            // 当前插件没用到 pattern，真用到时这里要补上。
+            Ok(Value::String(text.into()))
+        }
+        "number" => {
+            let n = value
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or("设置值必须是数字")?;
+            if field.minimum.is_some_and(|m| n < m) || field.maximum.is_some_and(|m| n > m) {
+                return Err("数字不在插件声明的范围内".into());
+            }
+            Ok(value.clone())
+        }
+        "boolean" if value.is_boolean() => Ok(value.clone()),
+        "select" if field.options.iter().any(|o| o.value == *value) => Ok(value.clone()),
+        "upstream_version" => value
+            .as_i64()
+            .map(Value::from)
+            .ok_or_else(|| "定时拉取间隔必须是整数小时".to_string()),
+        _ => Err("设置值不符合插件声明的类型或选项".into()),
+    }
+}
+
 /// 复刻 `Schema::validate` 的逐条判定。
 fn validate_schema(schema: &Schema) -> Result<(), String> {
     if schema.version != 1 {
@@ -383,6 +448,19 @@ fn validate_schema(schema: &Schema) -> Result<(), String> {
             || f.max_length.unwrap_or(8192) > 8192
         {
             return Err(format!("min/max_length 不自洽: {}", f.key));
+        }
+        // ★ 默认值必须经过自己的 normalize 后保持原样（宿主 schema.rs:185）
+        match normalize(f, &f.default) {
+            Ok(normalized) if normalized == f.default => {}
+            Ok(normalized) => {
+                return Err(format!(
+                    "默认值不是规范值: {} 的 default={} 归一化后变成 {}",
+                    f.key, f.default, normalized
+                ))
+            }
+            Err(e) => {
+                return Err(format!("默认值归一化失败: {} 的 default={} → {}", f.key, f.default, e))
+            }
         }
     }
     Ok(())
@@ -563,6 +641,41 @@ fn settings_schema_is_valid() {
     assert!(
         keys.contains(&"promptCustom"),
         "设置里缺少自定义提示词，实际字段: {keys:?}"
+    );
+}
+
+/// 逐字段穷举默认值归一化。
+///
+/// `settings_schema_is_valid` 已经覆盖了这条，但它在第一个坏字段就 return，
+/// 报不出「一共有几个字段有问题」。这个测试把所有坏字段一次列全，
+/// 改起来不用反复试。
+#[test]
+fn every_setting_default_survives_normalize() {
+    let raw = plugin_metadata();
+    let value = raw.get("settings_schema").expect("缺 settings_schema");
+    let schema: Schema = serde_json::from_value(value.clone())
+        .unwrap_or_else(|e| panic!("settings_schema 反序列化失败: {e}"));
+
+    let mut broken = Vec::new();
+    for f in &schema.fields {
+        match normalize(f, &f.default) {
+            Ok(n) if n == f.default => {}
+            Ok(n) => broken.push(format!(
+                "{} (type={}) default={} → 归一化成 {}（不等）",
+                f.key, f.kind, f.default, n
+            )),
+            Err(e) => broken.push(format!(
+                "{} (type={}) default={} → normalize 报错: {}",
+                f.key, f.kind, f.default, e
+            )),
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "以下设置项的默认值会被宿主判为「不是规范值」：
+  {}",
+        broken.join("
+  ")
     );
 }
 

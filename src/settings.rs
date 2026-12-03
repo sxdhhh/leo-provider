@@ -132,8 +132,13 @@ pub fn headers(settings: &Value, cookie: &str) -> Value {
 /// 6. 声明了 settings.schema.v1 能力就必须真的给 schema，
 ///    否则报「Wasm 插件声明了设置能力，但没有提供设置说明」。
 ///
-/// 7. 默认值必须能通过自己的 normalize 校验，否则报
+/// 7. 默认值必须经过自己的 normalize 后**保持原样**，否则报
 ///    「插件设置默认值不是规范值」。
+///
+///    最阴的一个组合：default: "" + empty_is_default: true。
+///      normalize("") → 空串且 empty_is_default → 返回 Null
+///      Null != ""  → 报错
+///    两者只能取一个。本插件统一不开 empty_is_default，用空串当默认。
 pub fn schema() -> Value {
     json!({
         "version": 1,
@@ -157,9 +162,12 @@ pub fn schema() -> Value {
                 "label": "自定义提示词",
                 "description": "非空时覆盖上面的档位，两者不叠加。留空则用档位。",
                 "type": "string",
+                // 注意：不能同时用 default:"" 与 empty_is_default:true。
+                // 宿主 normalize("") 会返回 Null，而 default 是 ""，两者不等，
+                // validate 就报「插件设置默认值不是规范值」。
+                // 这里保留空串默认值，不开 empty_is_default。
                 "default": "",
                 "trim": true,
-                "empty_is_default": true,
                 "max_length": 8192
             },
             {
@@ -205,9 +213,9 @@ pub fn schema() -> Value {
                 "label": "上游地址",
                 "description": "填自建反代的地址（如 https://leosxd.kdns.fr）；留空则直连官方。",
                 "type": "string",
+                // 同上：不加 empty_is_default，否则默认值归一化后变 null。
                 "default": "",
                 "trim": true,
-                "empty_is_default": true,
                 "max_length": 512
             },
             {
