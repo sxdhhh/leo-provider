@@ -6,6 +6,7 @@
 import json
 import os
 import sys
+import time
 import urllib.request
 
 TOK = os.environ.get("GH_TOK", "")
@@ -26,9 +27,24 @@ def api(path):
 
 
 def raw(name):
+    """拉取仓库根目录的清单文件。
+
+    raw.githubusercontent.com 在这个环境里偶发 TLS 握手中断，
+    重试三次；仍失败就退回用 GitHub Contents API（带 token，更稳）。
+    """
     url = f"https://raw.githubusercontent.com/{REPO}/main/{name}"
-    with urllib.request.urlopen(url, timeout=30) as r:
-        return json.loads(r.read().decode())
+    last = None
+    for _ in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                return json.loads(r.read().decode())
+        except Exception as e:
+            last = e
+            time.sleep(2)
+    # 退回 API
+    doc = api("/contents/" + name)
+    import base64 as b64
+    return json.loads(b64.b64decode(doc["content"]).decode())
 
 
 def ok(cond):
